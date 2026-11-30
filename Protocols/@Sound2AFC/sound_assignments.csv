@@ -5,3 +5,7 @@ TB11,Bus,Crowd,Leafblower,Storm,A,C,B,D
 SL12,Crowd,Leafblower,Storm,Bus,A,C,B,D
 SL13,Crowd,Storm,Leafblower,Bus,A,C,D,B
 SL16,Crowd,Leafblower,Storm,Bus,A,C,B,D
+TB25,Storm,Bus,Crowd,Leafblower,A,C,B,D
+TB26,Crowd,Storm,Leafblower,Bus,A,C,B,D
+TB27,Crowd,Leafblower,Storm,Bus,A,C,D,B
+TB28,Leafblower,Storm,Bus,Crowd,A,C,D,B
