@@ -61,22 +61,47 @@ switch action
         % Build the GUI and set up solo param handle variables
         create_gui(obj);
 
-        % Define the sounds to use in this task
-        obj = create_sounds(obj);
+        % Look up this rat's sound assignment (A-D) in sound_assignments.csv.
+        % If the rat isn't known yet (e.g. protocol opened by hand), wait
+        % until a ratname is set and settings are loaded; prepare_next_trial
+        % will pick it up then.
+        if SoundConfigSection(obj, 'load_assignment')
+            % Define the sounds to use in this task
+            obj = create_sounds(obj);
 
-        % Need to prepare the first trial to present
-        Sound2AFC(obj, 'prepare_next_trial');
+            % Prepare the first trial only if a phase is already chosen.
+            % Normally it isn't yet: runrats (or Load Settings) loads the
+            % rat's saved phase and then calls prepare_next_trial itself.
+            if SoundConfigSection(obj, 'phase_is_set')
+                Sound2AFC(obj, 'prepare_next_trial');
+            end
+        end
 
     case 'prepare_next_trial'
+        % Re-read the sound assignment if the ratname changed (runrats and
+        % Load Settings set ratname after init). Errors if the rat has no
+        % row in the CSV, so a rat never runs with wrong sounds.
+        [~, rname] = SavingSection(obj, 'get_info');
+        if ~strcmp(strtrim(rname), SoundConfigSection(obj, 'get_assignment_ratname'))
+            SoundConfigSection(obj, 'load_assignment', 'error');
+            pending_sound_reload.value = 1;
+        end
+        % Fraction of trials per sound from the Phase menu. Errors if no
+        % phase is chosen (e.g. settings didn't load), so the rat doesn't run.
+        SoundConfigSection(obj, 'apply_phase');
+
         % Apply any volume changes queued during the previous trial.
         if value(pending_sound_reload)
             obj = load_stim_sounds(obj);
             pending_sound_reload.value = 0;
         end
 
-        % Record trial params from this trial for accuracy analysis
+        % Record trial params from this trial for accuracy analysis.
+        % Skipped if this trial is already in the history: after a crash
+        % runrats reloads the autosave, which already includes the last
+        % trial, and calls prepare_next_trial again.
         prev_trial_params = value(current_trial_params);
-        if n_done_trials >= 1
+        if n_done_trials >= 1 && numel(value(hit_history)) < value(n_done_trials)
             hit = outcome_from_parsed_events(parsed_events.states);
     
             hit_history.value        = [value(hit_history),    hit];
@@ -111,6 +136,9 @@ switch action
     
             fprintf('Left trial accuracy: %.2f (%i/%i)\n', left_acc, n_left_hits, n_valid_left);
             fprintf('Right trial accuracy: %.2f (%i/%i)\n', right_acc, n_right_hits, n_valid_right);
+
+            % Every trial, save data with _ASV.mat suffix (non-interactive, no commit)
+            SavingSection(obj, 'autosave_data');
         end
         SessionDefinition(obj, 'next_trial');
         
@@ -128,6 +156,18 @@ switch action
             end
             
         fprintf('\nTrial %i - %s trial: ',n_done_trials+1, side_name)
+    case 'rebuild_next_trial'
+        % Rebuild the trial waiting to run (e.g. phase changed before Run)
+        % without recording anything; prepare_next_trial does the
+        % bookkeeping once a trial has actually run.
+        SoundConfigSection(obj, 'apply_phase');
+        trial_params = get_trial_params(obj);
+        current_trial_params.value = trial_params;
+        [sma, prep_next_trial_states] = build_sma(obj, trial_params);
+        dispatcher('send_assembler', sma, prep_next_trial_states);
+        fprintf('\nTrial %i - %s trial (rebuilt for phase %s): ', n_done_trials+1, ...
+            upper(trial_params.correct_side), value(sound_phase));
+
     case 'start_recording'
         BonsaiCameraInterface(obj, 'record_start');
     
@@ -156,9 +196,6 @@ switch action
         % audio hardware while a state machine is using it. The flag is
         % consumed at the top of 'prepare_next_trial'.
         pending_sound_reload.value = 1;
-
-    case 'reload_sounds'
-        obj = load_stim_sounds(obj);
 
     case 'toggle_perf_plot'
         if value(show_perf_plot)
@@ -203,8 +240,10 @@ switch action
         pd.sound_names = sound_chars(:)';   % char vector
         pd.port_map    = port_chars(:)';    % char vector
 
+        % Trial count is passed explicitly because sendsummary's default,
+        % n_completed_trials, restarts from 0 after a crash restart.
         try
-            sendsummary(obj, 'protocol_data', pd);
+            sendsummary(obj, 'n_done_trials', numel(value(hit_history)), 'protocol_data', pd);
         catch ME
             warning('Sound2AFC:sendsummary_failed', ...
                     'sendsummary threw: %s', ME.message);
@@ -257,6 +296,7 @@ function create_gui(obj)
 
         next_row(y, 1);
         [x, y] = SoundConfigSection(obj, 'init', x, y);
+        SavingSection(obj, 'set_autosave_frequency', 1);
     
 
         [expmtr, rname] = SavingSection(obj, 'get_info');
@@ -354,7 +394,7 @@ function obj = load_stim_sounds(obj)
 
     target_sample_rate = SoundManagerSection(obj, 'get_sample_rate');
 
-    % Reload stimulus sounds A, B, C, D from current GUI config
+    % Reload stimulus sounds A, B, C, D from the rat's sound assignment
     labels = {'A', 'B', 'C', 'D'};
     loop_flag = 0;
 
@@ -482,8 +522,8 @@ function [sma, prep_next_trial_states] = build_sma(obj, trial_params)
     left1led   = bSettings('get', 'DIOLINES', 'left1led');
 
     light_correct_port = value(use_light_guides);
-    iti_min = 3;
-    iti_max = 8;
+    iti_min = 3.5;
+    iti_max = 8.5;
     iti_dur = iti_min + rand()*(iti_max-iti_min);
     pre_stim_cpoke_dur = .1;
     post_stim_cpoke_dur = .3;
@@ -552,7 +592,7 @@ function [sma, prep_next_trial_states] = build_sma(obj, trial_params)
 
     
     % Initialize a state machine with some default states: including check_next_trial_ready
-    prep_next_trial_states = {'check_next_trial_ready'};
+    prep_next_trial_states = {'ITI', 'check_next_trial_ready'};
 
     sma = StateMachineAssembler('full_trial_structure');
 
@@ -644,7 +684,17 @@ function update_perf_plot(obj)
     tph = value(trial_params_history);
 
     ax = value(perf_axes);
-    if ~ishandle(ax), return; end
+    if ~ishandle(ax)
+        % Something deleted the axes (the window shows an empty gray box):
+        % recreate them, and log it so the cause can be tracked down
+        if ~ishandle(value(perf_fig)), return; end
+        ax = axes('Parent', value(perf_fig), 'Units', 'normalized', ...
+            'Position', [0.13 0.15 0.82 0.78]);
+        perf_axes.value = ax;
+        [expmtr, rname] = SavingSection(obj, 'get_info');
+        Sound2AFC_log_problem(expmtr, rname, 'warning', ...
+            'Performance plot axes were missing and have been recreated');
+    end
 
     labels = {'A', 'B', 'C', 'D'};
     frac_right = nan(1, 4);

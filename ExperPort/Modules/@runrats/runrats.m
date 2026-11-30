@@ -1358,7 +1358,11 @@ switch action
 
         try
             dispatcher(value(dispobj),'set_protocol',value(CurrProtocol)); %#ok<NODEF>
-        catch %#ok<CTCH>
+        catch load_ME
+            if strcmp(value(CurrProtocol), 'Sound2AFC')
+                Sound2AFC_log_problem(value(ExpMenu), value(RatMenu), 'load_failed', ...
+                    'Failed to load protocol', load_ME);
+            end
             StatusBar.value = ['Failed to load ',value(CurrProtocol),' for ',value(RatMenu)];
             runrats(obj,'enable_all');
             set(get_ghandle(Multi),'string','Load Protocol','BackgroundColor',[1,1,0.4],'FontSize',24);
@@ -1391,7 +1395,11 @@ switch action
                 pop_history(class(protobj), 'include_non_gui', 1);
                 feval(value(CurrProtocol), protobj, 'prepare_next_trial');
             end
-        catch %#ok<CTCH>
+        catch load_ME
+            if strcmp(value(CurrProtocol), 'Sound2AFC')
+                Sound2AFC_log_problem(value(ExpMenu), value(RatMenu), 'load_failed', ...
+                    'Failed to load settings', load_ME);
+            end
             StatusBar.value = 'Failed to load Settings file.';
             runrats(obj,'enable_all');
             set(get_ghandle(Multi),'string','Load Protocol','BackgroundColor',[1,1,0.4],'FontSize',24);
@@ -1715,6 +1723,17 @@ switch action
             lsterr = lasterror; %#ok<LERR>
         end
 
+        %Sound2AFC keeps a per-rat log of crashes (before dispatcher is
+        %cleared, so the trial count is still available)
+        s2afc_trials = '';
+        if strcmp(value(CurrProtocol), 'Sound2AFC') %#ok<NODEF>
+            Sound2AFC_log_problem(value(ExpMenu), value(RatMenu), 'crash', '', lsterr); %#ok<NODEF>
+            try %#ok<TRYNC>
+                h = get_sphandle('name', '^n_done_trials$', 'owner', 'Sound2AFC');
+                s2afc_trials = num2str(value(h{1}));
+            end
+        end
+
         %Let's stop dispatcher and clean it up
         RunningSection(value(dispobj),'RunStop'); %#ok<NODEF>
         dispatcher('set_protocol','');
@@ -1762,6 +1781,34 @@ switch action
                     % sendmail([exp,'@ucl.ac.uk'],[value(RatMenu),' Crashed'],message);
                     gmail_SMTP([exp,'@ucl.ac.uk'],[value(RatMenu),' Crashed'],message);
                 end
+            end
+        end
+
+        %Sound2AFC also emails everyone listed in the Sound2AFC crash email
+        %sheet. Failures go to the problem log.
+        if strcmp(value(CurrProtocol), 'Sound2AFC')
+            try
+                recipients = Sound2AFC_crash_recipients(value(ExpMenu), value(RatMenu));
+                if ~isempty(recipients)
+                    if exist('message', 'var') && ~isempty(message)
+                        body = message;
+                    else
+                        body = {['Rig ',num2str(value(RigID)),' crashed while running ',value(RatMenu),' at ',datestr(now,13)], ...
+                            '', lsterr.message};
+                    end
+                    body = [body(1), {['Sound2AFC, experimenter ',value(ExpMenu),', trials completed: ',s2afc_trials]}, body(2:end)];
+                    subject = [value(RatMenu),' Crashed (Sound2AFC, rig ',num2str(value(RigID)),')'];
+                    for i = 1:numel(recipients)
+                        [sent, send_err] = gmail_SMTP(recipients{i}, subject, body);
+                        if ~sent
+                            Sound2AFC_log_problem(value(ExpMenu), value(RatMenu), 'warning', ...
+                                ['Crash email to ',recipients{i},' failed: ',send_err]);
+                        end
+                    end
+                end
+            catch email_ME
+                Sound2AFC_log_problem(value(ExpMenu), value(RatMenu), 'warning', ...
+                    'Could not send crash email', email_ME);
             end
         end
 
@@ -1837,7 +1884,11 @@ switch action
         CurrProtocol.value = getProtocol(value(ExpMenu),value(RatMenu)); %#ok<NODEF>
         try
             dispatcher(value(dispobj),'set_protocol',value(CurrProtocol)); %#ok<NODEF>
-        catch %#ok<CTCH>
+        catch load_ME
+            if strcmp(value(CurrProtocol), 'Sound2AFC')
+                Sound2AFC_log_problem(value(ExpMenu), value(RatMenu), 'load_failed', ...
+                    'Failed to load protocol', load_ME);
+            end
             StatusBar.value = ['Failed to load ',value(CurrProtocol),' for ',value(RatMenu)];
             runrats(obj,'enable_all');
             set(get_ghandle(Multi),'string','Load Protocol','BackgroundColor',[1,1,0.4],'FontSize',24);
@@ -1879,6 +1930,10 @@ switch action
             catch ME_inner
                 fprintf('=== Data Load failed, trying to load settings ===\n');
                 disp(ME_inner.getReport());  % <-- shows real error from ASV load block
+                if strcmp(value(CurrProtocol), 'Sound2AFC')
+                    Sound2AFC_log_problem(value(ExpMenu), value(RatMenu), 'warning', ...
+                        'Restart could not load autosave, used settings file instead', ME_inner);
+                end
 
                 [out, sfile] = load_solouiparamvalues(value(RatMenu), 'experimenter', value(ExpMenu), ...
                     'owner', class(protobj), 'interactive', 0);
@@ -1894,6 +1949,10 @@ switch action
         catch ME_outer
             fprintf('=== Loading Failed ===\n');
             disp(ME_outer.getReport());  % <-- shows real error from settings load or prepare_next_trial
+            if strcmp(value(CurrProtocol), 'Sound2AFC')
+                Sound2AFC_log_problem(value(ExpMenu), value(RatMenu), 'load_failed', ...
+                    'Restart failed to load settings', ME_outer);
+            end
 
             StatusBar.value = 'Failed to load Settings file.';
             runrats(obj, 'enable_all');
@@ -2230,10 +2289,15 @@ try
         search_dir = parent_dir;
     end
 catch
+    config_path = '';  % caller reports the missing file
 end
 
 
-function gmail_SMTP(recipient_email, subject_line, email_body)
+function [ok, err_msg] = gmail_SMTP(recipient_email, subject_line, email_body)
+% ok is true if the email was sent; otherwise err_msg says why. Callers
+% that don't ask for these outputs behave as before.
+ok = false;
+err_msg = '';
 try
     smtp_server = 'smtp.gmail.com';
     smtp_port = '587'; % Use TLS
@@ -2273,9 +2337,12 @@ try
     try
         sendmail(recipient_email, subject_line, email_body);
         disp('Email sent successfully via Gmail SMTP.');
+        ok = true;
     catch ME
+        err_msg = ME.message;
         disp(['Error sending email: ' ME.message]);
     end
-catch
+catch ME
+    err_msg = ME.message;
 end
 
