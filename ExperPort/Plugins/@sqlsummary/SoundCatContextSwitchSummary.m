@@ -4,6 +4,7 @@ function [err] = SoundCatContextSwitchSummary(obj, varargin)
     % Includes global performance metrics followed by context-specific details.
     
     diary('sendsummary_error_log.txt');
+    err = 0;
     
     try
         %% Define Default Parameters
@@ -105,18 +106,45 @@ function [err] = SoundCatContextSwitchSummary(obj, varargin)
         
         colstr = [colstr, 'datafile, datapath, centre_poke, left_poke, right_poke, comments, tech_notes'];
 
-        % Total columns: 9 (headers) + 5 (global metrics) + 40 (contexts) + 7 (meta) = 61 placeholders
-        valstr = repmat('"{S}",', 1, 60); valstr = [valstr '"{S}"'];
+        % Total columns: 9 (headers) + 5 (global metrics) + 40 (contexts) + 7 (meta) = 61 values
+        vals = [{sessid, sessiondate, starttime, endtime, ratname, experimenter, protocol, hostname, IP_addr, ...
+                 n_done_trials, total_correct, left_correct, right_correct, percent_viol}, ...
+                ctx_vals, ...
+                {pth, fl, center_pokes, left_pokes, right_pokes, last_comment, technotes}];
+
+        % Text columns stay quoted. Number columns go in unquoted, so a NaN
+        % (e.g. ctx*_bound when no boundary could be fitted) becomes a real
+        % SQL NULL instead of the text "NULL", which strict MySQL rejects.
+        is_text = false(1, numel(vals));
+        is_text([2:9, 55, 56, 60, 61]) = true;   % dates, names, host, IP, file, path, comments, notes
+        is_text(14 + (4:10:40)) = true;          % ctx1..4_dist
+        holders = cell(1, numel(vals));
+        for k = 1:numel(vals)
+            if is_text(k)
+                holders{k} = '"{S}"';
+            else
+                holders{k} = '{S}';
+                vals{k} = num_for_sql(vals{k});
+            end
+        end
+        valstr = strjoin(holders, ',');
         sqlstr = ['insert into SoundCatContinuous (' colstr ') values (' valstr ')'];
 
         %% Execute SQL Update
-        bdata(sqlstr, ...
-            sessid, sessiondate, starttime, endtime, ratname, experimenter, protocol, hostname, IP_addr, ...
-            n_done_trials, total_correct, left_correct, right_correct, percent_viol, ...
-            ctx_vals{:}, ... 
-            pth, fl, center_pokes, left_pokes, right_pokes, last_comment, technotes);
+        % bdata does not throw when the insert fails (it only prints the
+        % error), so count this session's rows before and after to check.
+        n_before = count_rows(sessid);
+        bdata(sqlstr, vals{:});
+        n_after = count_rows(sessid);
 
-        fprintf('Complete session and context summary sent to SQL successfully.\n');
+        if isnan(n_after)
+            fprintf(2, 'Summary insert sent, but could not read SoundCatContinuous back to confirm it.\n');
+        elseif n_after > n_before
+            fprintf('Complete session and context summary sent to SQL successfully.\n');
+        else
+            fprintf(2, 'Failed to send summary to sql: no new SoundCatContinuous row for sessid %s (see bdata error above)\n', num2str(sessid));
+            err = 1;
+        end
         
     catch ME
         fprintf(2, 'Failed to send summary to sql\n');
@@ -132,6 +160,27 @@ function [err] = SoundCatContextSwitchSummary(obj, varargin)
 end
 
 %% Helper Functions
+function y = num_for_sql(x)
+    % Number as text for an unquoted SQL value; NaN, empty or non-numeric -> NULL
+    if ischar(x)
+        x = str2double(x);
+    end
+    if isempty(x) || ~(isnumeric(x) || islogical(x)) || isnan(double(x(1))) || isinf(double(x(1)))
+        y = 'NULL';
+    else
+        y = sprintf('%.10g', double(x(1)));
+    end
+end
+
+function n = count_rows(sessid)
+    try
+        c = bdata('select count(*) as n from SoundCatContinuous where sessid="{Si}"', sessid);
+        n = double(c(1));
+    catch
+        n = NaN;
+    end
+end
+
 function y = get_val(x)
     y = get_sphandle('fullname', x);
     if isempty(y)
