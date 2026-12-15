@@ -1565,6 +1565,13 @@ switch action
             feval(value(CurrProtocol), protobj, 'end_session');
             sfile=SavingSection(protobj,'savedata','interactive',0);
 
+            % mark the session ended (with its end time) in sess_started, for any protocol
+            try
+                sendendtime(protobj);
+            catch %#ok<CTCH>
+                disp('ERROR: Failed to add the end time to the MySQL table.');
+            end
+
             %if the protocol has a pre_saving_settings section, call it
             try
                 feval(value(CurrProtocol),protobj,'pre_saving_settings');

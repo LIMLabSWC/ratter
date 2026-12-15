@@ -25,10 +25,10 @@ end
 	else			     ratname = value(ratname{1});
 	end;
 	
-	colstr = 'sessid, sessiondate, starttime, was_ended, ratname, hostname';
-	valstr = '"{Si}", "{S}", "{S}", "{Si}", "{S}", "{S}"';
+	colstr = 'sessid, sessiondate, starttime, was_ended, ratname, hostname, protocol';
+	valstr = '"{Si}", "{S}", "{S}", "{Si}", "{S}", "{S}", "{S}"';
 	sqlstr = ['insert into sess_started (' colstr ') values (' valstr ')'];
-	bdata(sqlstr, sessid, sessiondate, starttime, 0, ratname, rigID);
+	bdata(sqlstr, sessid, sessiondate, starttime, 0, ratname, rigID, class(obj));
 	
 	err = 0;
 catch

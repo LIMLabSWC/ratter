@@ -837,6 +837,12 @@ switch action
                 is_running.value = 1;
                 behavState.value = 'Stop';
                 set(handles.behav_button, 'String', 'Stop Behav', 'BackgroundColor', [1 0.6 0.6]);
+                % record the session start (rat, rig, protocol) in sess_started, as runrats does
+                try
+                    sendstarttime(protobj);
+                catch
+                    log_message(handles, 'Could not add the start time to the lab database.');
+                end
                 dispatcher(value(behav_obj), 'Run');
                
             case 'end'
@@ -864,6 +870,12 @@ switch action
                     feval(protocol_name, protobj, 'end_session');
                     log_message(handles, 'Saving data and settings...');
                     data_file = SavingSection(protobj, 'savedata', 'interactive', 0);
+                    % mark the session ended (with its end time) in sess_started, as runrats does
+                    try
+                        sendendtime(protobj);
+                    catch
+                        log_message(handles, 'Could not add the end time to the lab database.');
+                    end
                     try 
                         feval(protocol_name, protobj, 'pre_saving_settings'); 
                     catch 
