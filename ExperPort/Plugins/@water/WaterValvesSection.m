@@ -229,7 +229,9 @@ switch action
                     datetemp = DT{1}(1:10); datetemp(datetemp == '-') = ' ';
                     LastCalib.value = datetemp;
                 else
-                    disp('Warning: B-data NOT enabled for liquid calibration. No calibration values received.')
+                    % use_bdata is 0 on purpose on these rigs (no BControl/bdata water
+                    % calibration), so this message is just noise:
+                    % disp('Warning: B-data NOT enabled for liquid calibration. No calibration values received.')
                     skip_calib = 1;
                 end
             catch %#ok<CTCH>
