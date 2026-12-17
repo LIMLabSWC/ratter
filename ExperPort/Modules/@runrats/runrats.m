@@ -137,6 +137,7 @@ switch action
         SoloParamHandle(obj,'RigIsBroken',     'value',0); %1 if the rig is broken, 0 if it's not
         SoloParamHandle(obj,'DoingMaintenance','value',0); %1 if we are entering a maintenance note
         SoloParamHandle(obj,'do_full_restart', 'value',1); %1 if we want to restart matlab between each session
+        SoloParamHandle(obj,'CancelLoad',      'value',0); %1 when a Cancel load from the Technicians page waits for the manual test to stop
         SoloParamHandle(obj,'SafetyMode',      'value',''); %empty for no safety, B for before, A for after
         SoloParamHandle(obj,'OptoPlugColor',   'value',[]); %figure handle for opto plug color panel
         SoloParamHandle(obj,'Rerun_AfterCrash',   'value',1); % should load the previous protocol if runrats/dispatcher crashed
@@ -282,6 +283,15 @@ switch action
         set(scr,'Period', 0.2,'ExecutionMode','FixedRate','TasksToExecute',Inf,...
             'BusyMode','drop','TimerFcn',[mfilename,'(''End_Continued'')']);
         SoloParamHandle(obj, 'stopping_complete_timer', 'value', scr);
+
+        % Remote control from the LIM site's Technicians page: every 5 s this rig reports what it is
+        % doing (rig_status) and carries out Load / Run / Stop requests for it (rig_requests), with
+        % the same steps as its own buttons. See 'remote_tick' below and private/remote_rig.m.
+        try delete(timerfind('Tag', 'runrats_remote')); end %#ok<TRYNC>
+        rmt = timer('Tag', 'runrats_remote', 'Period', 5, 'StartDelay', 5, 'ExecutionMode', 'FixedSpacing', ...
+            'TasksToExecute', Inf, 'BusyMode', 'drop', 'TimerFcn', [mfilename, '(''remote_tick'')']);
+        SoloParamHandle(obj, 'remote_timer', 'value', rmt);
+        start(rmt);
 
         % Update the rig info table
         update_riginfo();
@@ -660,22 +670,16 @@ switch action
         dirExp      = [dirSettings,filesep,value(ExpMenu)];
         dirRat      = [dirExp     ,filesep,value(RatMenu)];
 
-        if ~exist(dirSettings,'dir')
-            mkdir('Settings');
-            system('svn add Settings');
+        % Fetch this rat's Settings and Data folders from the central SVN repository (they are created
+        % there first for a new rat) instead of creating them here: a folder made on the rig clashes
+        % with the one already in the repository, which broke commits when a rat moved to another rig.
+        svnmsg = svn_rat_folders(dirData, value(ExpMenu), value(RatMenu));
+        if ~isempty(svnmsg)
+            disp(['runrats SVN: ' svnmsg]);
         end
-        cd(dirSettings);
-
-        if ~exist(dirExp,'dir')
-            mkdir(value(ExpMenu));
-            system(['svn add ' value(ExpMenu)]);
+        if ~exist(dirRat,'dir')      % SVN unreachable: still let the rat run (old behaviour)
+            mkdir(dirRat);
         end
-        cd(dirExp);
-
-        if ~exist(dirRat,'dir');
-            mkdir(value(RatMenu));
-            system(['svn add ' value(RatMenu)]);
-        end;
         cd(dirRat);
 
         % update_folder(pwd,'svn');
@@ -1185,6 +1189,51 @@ switch action
         set(get_ghandle(Multi),'enable','on');
 
 
+    case 'remote_tick'
+        %% remote_tick
+        % Every 5 s (remote_timer): report this rig's state to the database, then carry out the oldest
+        % waiting request for this rig from the Technicians page:
+        %   load  select the experimenter and rat and press Load (manual test, then the rat's protocol)
+        %   run   press Run, only when this rat is loaded and ready
+        %   stop  press End Session, only when this rat is running (saves and commits as usual)
+        %   unload  cancel a Load pressed by mistake, before Run: stop the manual test or unload the
+        %         rat's protocol and go back to Load Protocol (nothing has been saved or written)
+        % A request that does not fit the rig's state is refused with the reason, which the page shows.
+        % No error ever escapes: without the database the rig simply works as before.
+        try
+            if isnan(value(RigID)); return; end
+            st = runrats_state(get(get_ghandle(Multi),'string'), value(IsBroken));
+            remote_rig('report', value(RigID), st, value(RatMenu), value(ExpMenu), value(CurrProtocol), value(StatusBar));
+            req = remote_rig('next', value(RigID));
+            if isempty(req); return; end
+            if strcmp(req.action, 'unload') && strcmp(st, 'loading') && strcmpi(value(RatMenu), req.rat)
+                return;     % still loading this rat: cancel it as soon as the test or protocol is up
+            end
+            [ok, why] = remote_rig('allowed', req, st, value(RatMenu), strcmp(get(get_ghandle(Multi),'enable'),'on'));
+            if ~ok
+                remote_rig('mark', req.id, 'failed', why);
+                return;
+            end
+            remote_rig('mark', req.id, 'taken', '');
+            runrats(obj,'updatelog',['remote_' req.action]);
+            switch req.action
+                case 'load'
+                    InLiveLoop.value = 0;
+                    StatusBar.value = ['Loading ', req.rat, ' (requested by ', req.who, ' on the Technicians page)'];
+                    runrats(obj,'update exp_rat_userclick', req.experimenter, req.rat);
+                case 'run'
+                    runrats(obj,'run');
+                case 'stop'
+                    runrats(obj,'end');
+                case 'unload'
+                    runrats(obj,'cancel_load', req.who);
+            end
+            remote_rig('mark', req.id, 'done', 'started on the rig');
+        catch err
+            disp(['runrats remote: ', err.message]);
+        end
+
+
     case 'multi_button'
         %% multi_button
         %The user has clicked the Multi purpose button, depending on what
@@ -1215,6 +1264,7 @@ switch action
         %dammy add here
 
         InLiveLoop.value = 0;
+        CancelLoad.value = 0;
         runrats(obj,'disable_all');
 
         set(get_ghandle(Multi),'string','Unloading...','fontsize',28);
@@ -1299,8 +1349,49 @@ switch action
         if value(stopping_process_completed) %This is provided by dispatcher to runrats
             stop(value(stopping_complete_timer)); %Stop looping.
             dispatcher('set_protocol','');
-            runrats(obj,'load_protocol');
+            if value(CancelLoad) == 1
+                % the Load was cancelled from the Technicians page during the manual test
+                CancelLoad.value = 0;
+                runrats(obj,'unload_to_idle');
+            else
+                runrats(obj,'load_protocol');
+            end
         end
+
+
+    case 'cancel_load'
+        %% cancel_load
+        % A Load pressed by mistake (Technicians page). Before Run nothing has been saved or written to
+        % the database (dashboard changes stay 'applied' and are applied again at the next load), so we
+        % only stop the manual test, or unload the rat's protocol, and go back to Load Protocol.
+        who = ''; if nargin > 2, who = varargin{1}; end
+        runrats(obj,'updatelog','cancel_load');
+        if ~isempty(strfind(get(get_ghandle(Multi),'string'),'Manual Test'))
+            % the same steps as a finished test, but then go to Load Protocol instead of loading the rat
+            CancelLoad.value = 1;
+            runrats(obj,'rigtest_singletrial_is_complete');
+        else
+            runrats(obj,'unload_to_idle');
+        end
+        StatusBar.value = ['Load of ', value(RatMenu), ' cancelled', by_who(who)];
+
+
+    case 'unload_to_idle'
+        %% unload_to_idle
+        % Unload the protocol that is open (not running) and show Load Protocol again, as after a session
+        runrats(obj,'disable_all');
+        set(get_ghandle(Multi),'String','Unloading...','Fontsize',28);
+        pause(0.1);
+        try
+            dispatcher('set_protocol','');
+        catch err
+            disp(['runrats unload: ', err.message]);
+        end
+        set(get_ghandle(Safety),'visible','off','string','');
+        set(get_ghandle(Multi),'ForegroundColor',[0,0,0],'BackgroundColor',[1,1,0.4], ...
+            'String','Load Protocol','FontSize',24,'enable','on');
+        InLiveLoop.value = 0;
+        runrats(obj,'enable_all');
 
 
 
@@ -1339,6 +1430,19 @@ switch action
 
         %Let's get the protocol for the rat and load it
         CurrProtocol.value = getProtocol(value(ExpMenu),value(RatMenu)); %#ok<NODEF>
+        template_file = '';
+        if isempty(value(CurrProtocol))
+            % New rat: no settings file yet. Use the protocol of its schedule entry and that protocol's
+            % template (Settings/<experimenter>/TEMPLATE); see private/rat_template.m
+            dd = bSettings('get','GENERAL','Main_Data_Directory');
+            if ~ischar(dd) || isempty(dd); dd = fullfile('..','SoloData'); end
+            [template_file, tprot, tmsg] = rat_template(dd, value(ExpMenu), value(RatMenu));
+            if ~isempty(template_file)
+                CurrProtocol.value = tprot;
+            else
+                disp(['runrats template: ' tmsg]);
+            end
+        end
         if isempty(value(CurrProtocol))
             StatusBar.value = ['No Settings for ',value(RatMenu)];
             runrats(obj,'enable_all');
@@ -1387,8 +1491,26 @@ switch action
         try
             protobj=eval(value(CurrProtocol));
 
-            [out, sfile]=load_solouiparamvalues(value(RatMenu),'experimenter',value(ExpMenu),...
-                'owner',class(protobj),'interactive',0);
+            if isempty(template_file)
+                [out, sfile]=load_solouiparamvalues(value(RatMenu),'experimenter',value(ExpMenu),...
+                    'owner',class(protobj),'interactive',0);
+            else
+                out = load_solouiparamvalues(value(RatMenu),'experimenter',value(ExpMenu),...
+                    'owner',class(protobj),'interactive',0,'settings_file',template_file); %#ok<NASGU>
+                sfile = template_file;
+            end
+            % A settings file carries the name of the rat it was saved for (a template: TEMPLATE),
+            % and loading it puts that name back. Always continue as the rat selected here.
+            rath{1}.value=value(RatMenu); %#ok<NASGU>
+            exph{1}.value=value(ExpMenu); %#ok<NASGU>
+            % The experimenter's "changes for next session" from the rat dashboard (one at a time;
+            % a change that does not fit is skipped and reported, never stopping the load)
+            changes_msg = '';
+            try
+                sid = NaN; try sid = getSessID(protobj); end %#ok<TRYNC>
+                changes_msg = settings_changes_apply(value(CurrProtocol), value(RatMenu), sid);
+            catch %#ok<CTCH>
+            end
             settings_file_sph.value = sfile;
             settings_file_load_time.value = now;
             if ~dispatcher('is_running')
@@ -1420,6 +1542,13 @@ switch action
         [pname,fname,ext] = fileparts(sfile); %#ok<NASGU>
 
         StatusBar.value=['Using settings file: ',fname];
+        if ~isempty(template_file)
+            StatusBar.value=['New rat: starting from the template ',fname];
+        end
+        if ~isempty(changes_msg)
+            StatusBar.value=[value(StatusBar),'. ',changes_msg];
+            disp(changes_msg);
+        end
         if value(phys)==1
             create_phys_session(eval(value(CurrProtocol)))
         end
@@ -1584,6 +1713,11 @@ switch action
 
 
             SavingSection(protobj,'savesets','interactive',0);
+            % the settings saved just now include the dashboard changes applied at load: mark them saved
+            try
+                bdata('update settings_changes set status = "saved", saved_at = now() where ratname = "{S}" and status = "applied"', value(RatMenu));
+            catch %#ok<CTCH>
+            end
 
             [pname,fname] = fileparts(sfile);
 
@@ -1602,12 +1736,19 @@ switch action
                 display('SoloData data files added!')
             end
 
-            [setpname, setfname] = fileparts(value(settings_file_sph));
+            % Commit this rat's own settings folder: the settings file saved just now (and a new rat's
+            % stage file) is added first, so another rig can fetch it straight away. (Before, the
+            % folder of the LOADED file was used, so a new rat's settings went to the template folder
+            % and each day's settings only reached SVN one session later.)
+            dd = bSettings('get','GENERAL','Main_Data_Directory');
+            if ~ischar(dd) || isempty(dd); dd = fullfile('..','SoloData'); end
+            setpname = fullfile(dd, 'Settings', value(ExpMenu), value(RatMenu));
+            if ~exist(setpname, 'dir')
+                [setpname, setfname] = fileparts(value(settings_file_sph)); %#ok<ASGLU>
+            end
             cd(setpname);
-            cmdstr3 = char(strcat('svn add', {' '}, setfname, '.mat',{'@'})); %the @ calls for a peg revision, ref to
-            % https://stackoverflow.com/questions/27312188/how-to-move-rename-a-file-in-subversion-with-characters-in-it
             try
-                system(cmdstr3);
+                system('svn add --force .');
             catch
                 display('SoloData settings files seem to be there!')
             end
@@ -2120,6 +2261,7 @@ switch action
     case 'close_gui_only'
         %% close_gui_only
 
+        try delete(timerfind('Tag', 'runrats_remote')); end %#ok<TRYNC>
         try
             StatusBar.value='Cleaning up......';
             runrats(obj,'disable_all');
@@ -2137,6 +2279,11 @@ switch action
 end
 
 return;
+
+
+function s = by_who(who)
+% ' by <name> on the Technicians page', or '' when no name was given
+if isempty(who), s = ''; else s = [' by ', who, ' on the Technicians page']; end
 
 
 function p=getProtocol(exprmtr,rat)
