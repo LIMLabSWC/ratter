@@ -88,6 +88,9 @@ switch action
         set(scr,'Period', 0.2,'ExecutionMode','FixedRate','TasksToExecute',Inf,...
             'BusyMode','drop','TimerFcn',[mfilename,'(''End_Continued'')']);
         SoloParamHandle(obj, 'stopping_complete_timer', 'value', scr);
+
+        % free space and video folders for the lab site (also after each session); never during one
+        rig_health_report(bSettings('get', 'RIGS', 'Rig_ID'));
         
         % --- Create the GUI Figure ---
         SoloParamHandle(obj, 'myfig', 'saveable', 0);
@@ -895,6 +898,8 @@ switch action
                     set(handles.behav_button, 'String', 'Run Behav', 'BackgroundColor', [1, 0.8, 0.6]);
                     feval(mfilename, obj, 'save_log_file');
                     set(handles.behav_button, 'Enable', 'on');
+                    % free space and video folders for the lab site, now that the session is saved
+                    rig_health_report(bSettings('get', 'RIGS', 'Rig_ID'));
                 end
            case 'manual_test'
                log_message(handles, 'Loading manual rig test protocol...');

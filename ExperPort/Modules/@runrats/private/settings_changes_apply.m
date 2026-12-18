@@ -28,14 +28,11 @@ for i = 1:numel(id)
     [ok, oldtxt, why] = apply_one(protocol, strtrim(char(param{i})), newtxt);
     try
         if ok
-            bdata(['update settings_changes set status = "applied", ' ...
-                   'old_value = if(old_value is null, "{S}", old_value), applied_at = now(), ' ...
-                   'applied_sessid = {S}, result = "applied when the settings loaded" where id = {S}'], ...
-                  txt(oldtxt), num(sessid), num(id(i)));
+            % bdata allows no UPDATE (only select / insert / call ...): database procedures
+            bdata('call settings_change_applied({S}, "{S}", {S})', num(id(i)), txt(oldtxt), num(sessid));
             applied{end+1} = sprintf('%s %s -> %s', param{i}, oldtxt, newtxt); %#ok<AGROW>
         else
-            bdata('update settings_changes set status = "skipped", result = "{S}", applied_at = now() where id = {S}', ...
-                  txt(why), num(id(i)));
+            bdata('call settings_change_skipped({S}, "{S}")', num(id(i)), txt(why));
             skipped{end+1} = sprintf('%s (%s)', param{i}, why); %#ok<AGROW>
         end
     catch %#ok<CTCH>

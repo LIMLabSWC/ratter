@@ -297,6 +297,7 @@ switch action
         % Update the rig info table
         update_riginfo();
         runrats(obj,'updatelog','startup');
+        rig_health_report(value(RigID));   % free space and video folders for the lab site (also after each session)
 
         %We are done building the GUI, let's update the session menu, figure
         %out what session we are in and load up that rat
@@ -1205,7 +1206,6 @@ switch action
             if isnan(value(RigID)); return; end
             st = runrats_state(get(get_ghandle(Multi),'string'), value(IsBroken));
             remote_rig('report', value(RigID), st, value(RatMenu), value(ExpMenu), value(CurrProtocol), value(StatusBar));
-            try remote_rig('health', value(RigID)); catch err2, disp(['runrats health: ', err2.message]); end
             req = remote_rig('next', value(RigID));
             if isempty(req); return; end
             if strcmp(req.action, 'unload') && strcmp(st, 'loading') && strcmpi(value(RatMenu), req.rat)
@@ -1717,7 +1717,7 @@ switch action
             SavingSection(protobj,'savesets','interactive',0);
             % the settings saved just now include the dashboard changes applied at load: mark them saved
             try
-                bdata('update settings_changes set status = "saved", saved_at = now() where ratname = "{S}" and status = "applied"', value(RatMenu));
+                bdata('call settings_changes_saved("{S}")', value(RatMenu));   % bdata allows no UPDATE
             catch %#ok<CTCH>
             end
 
@@ -1769,6 +1769,9 @@ switch action
                 [1,1,0.4],'string','Load Protocol','FontSize',24);
             InLiveLoop.value = 0; % Changed by Arpit as the timer function is preventing 'flush' to run
             runrats(obj,'enable_all');
+
+            % free space and video folders for the lab site, now that this session's video is written
+            rig_health_report(value(RigID));
 
             %We need to turn RunRats back to live mode
             h = value(PanelBack); %#ok<NODEF>

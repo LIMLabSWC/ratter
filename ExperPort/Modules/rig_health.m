@@ -1,22 +1,20 @@
 function h = rig_health(varargin)
-% h = rig_health()   What can stop this rig tomorrow, for the Technicians page (table rig_health):
+% h = rig_health()   Free space and video folder sizes of this rig, for the lab site (table rig_health):
 %   free_gb, disk_gb   free / total space on the drive with C:\ratter (videos fill it up)
-%   bonsai             how many Bonsai.exe are running (NaN when unknown)
 %   videos_gb          size of C:\ratter\training_videos, videos_top: its largest rat folders
 %                      ('experimenter/rat 12.3 GB, ...')
-% Never throws; whatever cannot be found stays NaN / ''.
-% (No MATLAB licence check: the university licence is renewed by signing in about every 30 days,
-% which no file on the rig shows; the technicians watch for MATLAB's message instead.)
+% Run once at start-up and after each session (rig_health_report), never during a session: walking
+% the video folders takes a moment. Never throws; whatever cannot be found stays NaN / ''.
 % Options (tests): rig_health('videos_dir', '...', 'disk_root', '...')
 %
-% Video sizes are counted at most every 30 minutes (walking the folder takes a moment).
+% (No Bonsai count: a protocol that uses Bonsai closes any leftover one itself when it starts it,
+% BonsaiCameraInterface 'init'. No MATLAB licence check: the university licence is renewed by
+% signing in about every 30 days, which no file on the rig shows.)
 
-persistent vid_at vid_gb vid_top
 opts = struct('videos_dir', '', 'disk_root', '');
 for k = 1:2:numel(varargin), opts.(varargin{k}) = varargin{k+1}; end
 
-h = struct('free_gb', NaN, 'disk_gb', NaN, 'bonsai', NaN, 'videos_gb', NaN, 'videos_top', '');
-
+h = struct('free_gb', NaN, 'disk_gb', NaN, 'videos_gb', NaN, 'videos_top', '');
 ratter = ratter_root();
 
 % ---- disk space ----
@@ -32,24 +30,11 @@ try
 catch %#ok<CTCH>
 end
 
-% ---- Bonsai processes ----
-try
-    if ispc
-        [st, out] = system('tasklist /FI "IMAGENAME eq Bonsai.exe" /NH');
-        if st == 0, h.bonsai = numel(regexpi(out, 'Bonsai\.exe')); end
-    end
-catch %#ok<CTCH>
-end
-
 % ---- videos ----
 try
     vdir = opts.videos_dir;
     if isempty(vdir) && ~isempty(ratter), vdir = fullfile(ratter, 'training_videos'); end
-    if isempty(vid_at) || now - vid_at > 30/1440 || ~isempty(opts.videos_dir)
-        vid_at = now;
-        [vid_gb, vid_top] = video_sizes(vdir);
-    end
-    h.videos_gb = vid_gb; h.videos_top = vid_top;
+    [h.videos_gb, h.videos_top] = video_sizes(vdir);
 catch %#ok<CTCH>
 end
 end
@@ -67,7 +52,7 @@ end
 
 
 function [gb, top] = video_sizes(vdir)
-% total size of the videos folder and its three largest <experimenter>\<rat> folders
+% total size of the videos folder and its three largest <experimenter>/<rat> folders
 gb = NaN; top = '';
 if isempty(vdir) || ~exist(vdir, 'dir'), return; end
 sizes = {}; total = 0;
