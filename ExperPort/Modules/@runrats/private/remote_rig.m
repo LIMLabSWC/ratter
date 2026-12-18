@@ -6,13 +6,13 @@ function varargout = remote_rig(action, varargin)
 %   req = remote_rig('next', rig)            oldest waiting request (struct) or [] ; expires old ones
 %   remote_rig('mark', id, status, result)   taken | done | failed | expired
 %   [ok, why] = remote_rig('allowed', req, state, current_rat, multi_enabled)
-%   remote_rig('health', rig)                 every 5 min: disk space, licence end, Bonsai (rig_health)
+%   remote_rig('health', rig)                 every 5 min: disk space, videos, Bonsai (rig_health)
 %            actions: load | run | stop | unload (cancel a Load before Run)
 %
 % Every database call is wrapped by the caller; nothing here ever stops runrats.
 
 EXPIRE_S = 600;     % a request the rig has not picked up within 10 minutes is dropped
-HEALTH_S = 300;     % disk / licence / Bonsai are reported every 5 minutes
+HEALTH_S = 300;     % disk / videos / Bonsai are reported every 5 minutes
 persistent health_at
 
 switch action
@@ -32,14 +32,12 @@ switch action
         if ~isempty(health_at) && (now - health_at) * 86400 < HEALTH_S, return; end
         health_at = now;
         h = rig_health();
-        bdata(['insert into rig_health (rig, free_gb, disk_gb, licence_end, licence_file, bonsai_count, ' ...
-               'videos_gb, videos_top, updated_at) values ({S}, {S}, {S}, "{S}", "{S}", {S}, {S}, "{S}", now()) ' ...
+        bdata(['insert into rig_health (rig, free_gb, disk_gb, bonsai_count, videos_gb, videos_top, updated_at) ' ...
+               'values ({S}, {S}, {S}, {S}, {S}, "{S}", now()) ' ...
                'on duplicate key update free_gb = values(free_gb), disk_gb = values(disk_gb), ' ...
-               'licence_end = values(licence_end), licence_file = values(licence_file), ' ...
                'bonsai_count = values(bonsai_count), videos_gb = values(videos_gb), ' ...
                'videos_top = values(videos_top), updated_at = now()'], ...
-              num(rig), num(h.free_gb), num(h.disk_gb), txt(h.licence_end, 20), txt(h.licence_file, 250), ...
-              num(h.bonsai), num(h.videos_gb), txt(h.videos_top, 250));
+              num(rig), num(h.free_gb), num(h.disk_gb), num(h.bonsai), num(h.videos_gb), txt(h.videos_top, 250));
 
     case 'next'
         rig = varargin{1};
