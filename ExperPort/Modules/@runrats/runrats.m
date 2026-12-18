@@ -1202,6 +1202,16 @@ switch action
         %         rat's protocol and go back to Load Protocol (nothing has been saved or written)
         % A request that does not fit the rig's state is refused with the reason, which the page shows.
         % No error ever escapes: without the database the rig simply works as before.
+        % The action itself runs in a separate one-off timer ('remote_action'): Run (and the manual test)
+        % keep running inside the call that started them until the session ends, and this timer has to
+        % keep reporting meanwhile - otherwise the rig looks offline and a Stop from the page is never seen.
+        if ~exist('RigID', 'var')        % runrats is gone (closed, or 'flush'): remove this timer
+            try t = timerfind('Tag', 'runrats_remote'); stop(t); delete(t); end %#ok<TRYNC>
+            return;
+        end
+        here = pwd;                      % bdata finds its password file relative to the current folder
+        back = onCleanup(@() cd(here)); %#ok<NASGU>
+        try cd(remote_code_dir()); end %#ok<TRYNC>
         try
             if isnan(value(RigID)); return; end
             st = runrats_state(get(get_ghandle(Multi),'string'), value(IsBroken));
@@ -1218,6 +1228,21 @@ switch action
             end
             remote_rig('mark', req.id, 'taken', '');
             runrats(obj,'updatelog',['remote_' req.action]);
+            act = timer('Tag', 'runrats_remote_action', 'StartDelay', 0.05, 'ExecutionMode', 'singleShot', ...
+                        'TimerFcn', @(~, ~) runrats('remote_action', req), 'StopFcn', @(t, ~) delete(t));
+            start(act);
+            remote_rig('mark', req.id, 'done', 'started on the rig');
+        catch err
+            disp(['runrats remote: ', err.message]);
+        end
+
+
+    case 'remote_action'
+        %% remote_action
+        % A request from the Technicians page, started by 'remote_tick' in its own one-off timer, with the
+        % same steps as the rig's own buttons. Run / the manual test stay inside this call until they end.
+        req = varargin{1};
+        try
             switch req.action
                 case 'load'
                     InLiveLoop.value = 0;
@@ -1230,9 +1255,8 @@ switch action
                 case 'unload'
                     runrats(obj,'cancel_load', req.who);
             end
-            remote_rig('mark', req.id, 'done', 'started on the rig');
         catch err
-            disp(['runrats remote: ', err.message]);
+            disp(['runrats remote ', req.action, ': ', err.message]);
         end
 
 
@@ -2294,6 +2318,12 @@ switch action
 end
 
 return;
+
+
+function d = remote_code_dir()
+% the folder bdata expects to be in (its password file is '..\PASSWORD_CONFIG-...' from there)
+d = bSettings('get', 'GENERAL', 'Main_Code_Directory');
+if ~ischar(d) || ~exist(d, 'dir'), d = fileparts(which('newstartup')); end
 
 
 function s = by_who(who)

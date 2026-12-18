@@ -3,8 +3,16 @@ function rig_health_report(rig)
 % database table rig_health, shown on the rat categorization site (home page: all rigs; Technicians
 % page: room 172). Called once when runrats / NeuropixelNeuroblueprint start and after each session,
 % when the rig is idle - never during a session. Never throws: without the database nothing happens.
+here = pwd;                      % bdata finds its password file relative to the current folder, and at the
+back = onCleanup(@() cd(here)); %#ok<NASGU>   % end of a session runrats is still in the rat's settings folder
 try
     if isempty(rig) || ~isnumeric(rig) || isnan(rig(1)), return; end
+    try
+        d = bSettings('get', 'GENERAL', 'Main_Code_Directory');
+        if ~ischar(d) || ~exist(d, 'dir'), d = fileparts(which('newstartup')); end
+        cd(d);
+    catch %#ok<CTCH>
+    end
     h = rig_health();
     bdata(['insert into rig_health (rig, free_gb, disk_gb, bonsai_count, videos_gb, videos_top, updated_at) ' ...
            'values ({S}, {S}, {S}, NULL, {S}, "{S}", now()) ' ...
