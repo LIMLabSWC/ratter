@@ -287,9 +287,10 @@ switch action
         % Remote control from the LIM site's Technicians page: every 5 s this rig reports what it is
         % doing (rig_status) and carries out Load / Run / Stop requests for it (rig_requests), with
         % the same steps as its own buttons. See 'remote_tick' below and private/remote_rig.m.
-        try delete(timerfind('Tag', 'runrats_remote')); end %#ok<TRYNC>
+        % (the ';' in TimerFcn matters: without it MATLAB prints 'ans = runrats object' every 5 s)
+        try t = timerfind('Tag', 'runrats_remote'); stop(t); delete(t); end %#ok<TRYNC>
         rmt = timer('Tag', 'runrats_remote', 'Period', 5, 'StartDelay', 5, 'ExecutionMode', 'FixedSpacing', ...
-            'TasksToExecute', Inf, 'BusyMode', 'drop', 'TimerFcn', [mfilename, '(''remote_tick'')']);
+            'TasksToExecute', Inf, 'BusyMode', 'drop', 'TimerFcn', [mfilename, '(''remote_tick'');']);
         SoloParamHandle(obj, 'remote_timer', 'value', rmt);
         start(rmt);
 
@@ -2262,7 +2263,7 @@ switch action
     case 'close_gui_only'
         %% close_gui_only
 
-        try delete(timerfind('Tag', 'runrats_remote')); end %#ok<TRYNC>
+        try t = timerfind('Tag', 'runrats_remote'); stop(t); delete(t); end %#ok<TRYNC>
         try
             StatusBar.value='Cleaning up......';
             runrats(obj,'disable_all');
