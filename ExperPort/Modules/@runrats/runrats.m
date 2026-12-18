@@ -2249,12 +2249,22 @@ switch action
 
     case  'close'
         %% close
-        %Closes runrats
+        %Closes runrats, then the hidden dispatcher it started.
+        % Take dispatcher's handle first: close_gui_only deletes runrats' variables (dispobj too), so
+        % before this the close below always failed ('Dispatcher close attempt in runrats failed'),
+        % dispatcher stayed open, and opening runrats again in the same MATLAB started a second one
+        % next to it (blank runrats window).
+        d = [];
+        try d = value(dispobj); catch, end %#ok<NODEF,CTCH>
 
         runrats(obj,'close_gui_only');
 
         try
-            dispatcher(value(dispobj),'close'); %#ok<NODEF>
+            if ~isempty(d)
+                dispatcher(d,'close');
+            else
+                dispatcher('close');
+            end
         catch %#ok<CTCH>
             disp('WARNING: Dispatcher close attempt in runrats failed.');
         end
