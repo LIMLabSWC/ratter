@@ -116,7 +116,14 @@ switch action
         % system([command, ' &']);
 
         % Bonsai app and the workflow is being run by helper function
-        
+
+        % A Bonsai left open by an earlier or crashed session keeps UDP port 9090, so the new one
+        % cannot receive MATLAB's start/stop messages and shows a warning dialog. Close any leftover
+        % Bonsai first (the 'close' step below does the same at the end of a session).
+        if ispc
+            [~, ~] = system('taskkill /F /IM Bonsai.exe >nul 2>&1');
+            pause(1);
+        end
         runBonsaiWorkflow(bonsai_workflow_Path);        
         pause(5); % wait few seconds for software to open before continuing
 

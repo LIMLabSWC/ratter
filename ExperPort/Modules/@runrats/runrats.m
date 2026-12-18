@@ -287,9 +287,10 @@ switch action
         % Remote control from the LIM site's Technicians page: every 5 s this rig reports what it is
         % doing (rig_status) and carries out Load / Run / Stop requests for it (rig_requests), with
         % the same steps as its own buttons. See 'remote_tick' below and private/remote_rig.m.
-        try delete(timerfind('Tag', 'runrats_remote')); end %#ok<TRYNC>
+        % (the ';' in TimerFcn matters: without it MATLAB prints 'ans = runrats object' every 5 s)
+        try t = timerfind('Tag', 'runrats_remote'); stop(t); delete(t); end %#ok<TRYNC>
         rmt = timer('Tag', 'runrats_remote', 'Period', 5, 'StartDelay', 5, 'ExecutionMode', 'FixedSpacing', ...
-            'TasksToExecute', Inf, 'BusyMode', 'drop', 'TimerFcn', [mfilename, '(''remote_tick'')']);
+            'TasksToExecute', Inf, 'BusyMode', 'drop', 'TimerFcn', [mfilename, '(''remote_tick'');']);
         SoloParamHandle(obj, 'remote_timer', 'value', rmt);
         start(rmt);
 
@@ -1204,6 +1205,7 @@ switch action
             if isnan(value(RigID)); return; end
             st = runrats_state(get(get_ghandle(Multi),'string'), value(IsBroken));
             remote_rig('report', value(RigID), st, value(RatMenu), value(ExpMenu), value(CurrProtocol), value(StatusBar));
+            try remote_rig('health', value(RigID)); catch err2, disp(['runrats health: ', err2.message]); end
             req = remote_rig('next', value(RigID));
             if isempty(req); return; end
             if strcmp(req.action, 'unload') && strcmp(st, 'loading') && strcmpi(value(RatMenu), req.rat)
@@ -2247,12 +2249,22 @@ switch action
 
     case  'close'
         %% close
-        %Closes runrats
+        %Closes runrats, then the hidden dispatcher it started.
+        % Take dispatcher's handle first: close_gui_only deletes runrats' variables (dispobj too), so
+        % before this the close below always failed ('Dispatcher close attempt in runrats failed'),
+        % dispatcher stayed open, and opening runrats again in the same MATLAB started a second one
+        % next to it (blank runrats window).
+        d = [];
+        try d = value(dispobj); catch, end %#ok<NODEF,CTCH>
 
         runrats(obj,'close_gui_only');
 
         try
-            dispatcher(value(dispobj),'close'); %#ok<NODEF>
+            if ~isempty(d)
+                dispatcher(d,'close');
+            else
+                dispatcher('close');
+            end
         catch %#ok<CTCH>
             disp('WARNING: Dispatcher close attempt in runrats failed.');
         end
@@ -2261,7 +2273,7 @@ switch action
     case 'close_gui_only'
         %% close_gui_only
 
-        try delete(timerfind('Tag', 'runrats_remote')); end %#ok<TRYNC>
+        try t = timerfind('Tag', 'runrats_remote'); stop(t); delete(t); end %#ok<TRYNC>
         try
             StatusBar.value='Cleaning up......';
             runrats(obj,'disable_all');
