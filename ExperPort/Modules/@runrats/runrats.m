@@ -1204,6 +1204,7 @@ switch action
             if isnan(value(RigID)); return; end
             st = runrats_state(get(get_ghandle(Multi),'string'), value(IsBroken));
             remote_rig('report', value(RigID), st, value(RatMenu), value(ExpMenu), value(CurrProtocol), value(StatusBar));
+            try remote_rig('health', value(RigID)); catch err2, disp(['runrats health: ', err2.message]); end
             req = remote_rig('next', value(RigID));
             if isempty(req); return; end
             if strcmp(req.action, 'unload') && strcmp(st, 'loading') && strcmpi(value(RatMenu), req.rat)
