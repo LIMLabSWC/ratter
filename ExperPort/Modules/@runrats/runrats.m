@@ -138,6 +138,7 @@ switch action
         SoloParamHandle(obj,'DoingMaintenance','value',0); %1 if we are entering a maintenance note
         SoloParamHandle(obj,'do_full_restart', 'value',1); %1 if we want to restart matlab between each session
         SoloParamHandle(obj,'CancelLoad',      'value',0); %1 when a Cancel load from the Technicians page waits for the manual test to stop
+        SoloParamHandle(obj,'RemoteTickAt',    'value',0); %last remote check from dispatcher's session loop (flicker_multibutton)
         SoloParamHandle(obj,'SafetyMode',      'value',''); %empty for no safety, B for before, A for after
         SoloParamHandle(obj,'OptoPlugColor',   'value',[]); %figure handle for opto plug color panel
         SoloParamHandle(obj,'Rerun_AfterCrash',   'value',1); % should load the previous protocol if runrats/dispatcher crashed
@@ -1228,6 +1229,13 @@ switch action
             end
             remote_rig('mark', req.id, 'taken', '');
             runrats(obj,'updatelog',['remote_' req.action]);
+            if ~isempty(varargin) && strcmp(varargin{1}, 'inline')
+                % called from dispatcher's session loop (flicker_multibutton): timers do not fire there, so
+                % do it right here, like pressing the button (in practice a Stop)
+                remote_rig('mark', req.id, 'done', 'started on the rig');
+                runrats(obj, 'remote_action', req);
+                return;
+            end
             act = timer('Tag', 'runrats_remote_action', 'StartDelay', 0.05, 'ExecutionMode', 'singleShot', ...
                         'TimerFcn', @(~, ~) runrats('remote_action', req), 'StopFcn', @(t, ~) delete(t));
             start(act);
@@ -1670,6 +1678,17 @@ switch action
         %multi button, let's the tech know if the rig is running
         clr = get(get_ghandle(Multi),'BackgroundColor');
         set(get_ghandle(Multi),'BackgroundColor',1 - clr);
+
+        % During a session dispatcher runs its own loop (use_timers 0) and the 5 s remote timer hardly
+        % gets a turn, so the remote check (report 'running', pick up a Stop from the Technicians page)
+        % is done from here instead, at most every 5 s.
+        try
+            if (now - value(RemoteTickAt)) * 86400 >= 5
+                RemoteTickAt.value = now;
+                runrats(obj, 'remote_tick', 'inline');
+            end
+        catch %#ok<CTCH>
+        end
 
 
     case  'end'
