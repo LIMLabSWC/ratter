@@ -138,6 +138,7 @@ switch action
         SoloParamHandle(obj,'DoingMaintenance','value',0); %1 if we are entering a maintenance note
         SoloParamHandle(obj,'do_full_restart', 'value',1); %1 if we want to restart matlab between each session
         SoloParamHandle(obj,'CancelLoad',      'value',0); %1 when a Cancel load from the Technicians page waits for the manual test to stop
+        SoloParamHandle(obj,'RemoteTickAt',    'value',0); %last remote check from dispatcher's session loop (flicker_multibutton)
         SoloParamHandle(obj,'SafetyMode',      'value',''); %empty for no safety, B for before, A for after
         SoloParamHandle(obj,'OptoPlugColor',   'value',[]); %figure handle for opto plug color panel
         SoloParamHandle(obj,'Rerun_AfterCrash',   'value',1); % should load the previous protocol if runrats/dispatcher crashed
@@ -297,6 +298,7 @@ switch action
         % Update the rig info table
         update_riginfo();
         runrats(obj,'updatelog','startup');
+        rig_health_report(value(RigID));   % free space and video folders for the lab site (also after each session)
 
         %We are done building the GUI, let's update the session menu, figure
         %out what session we are in and load up that rat
@@ -1201,11 +1203,20 @@ switch action
         %         rat's protocol and go back to Load Protocol (nothing has been saved or written)
         % A request that does not fit the rig's state is refused with the reason, which the page shows.
         % No error ever escapes: without the database the rig simply works as before.
+        % The action itself runs in a separate one-off timer ('remote_action'): Run (and the manual test)
+        % keep running inside the call that started them until the session ends, and this timer has to
+        % keep reporting meanwhile - otherwise the rig looks offline and a Stop from the page is never seen.
+        if ~exist('RigID', 'var')        % runrats is gone (closed, or 'flush'): remove this timer
+            try t = timerfind('Tag', 'runrats_remote'); stop(t); delete(t); end %#ok<TRYNC>
+            return;
+        end
+        here = pwd;                      % bdata finds its password file relative to the current folder
+        back = onCleanup(@() cd(here)); %#ok<NASGU>
+        try cd(remote_code_dir()); end %#ok<TRYNC>
         try
             if isnan(value(RigID)); return; end
             st = runrats_state(get(get_ghandle(Multi),'string'), value(IsBroken));
             remote_rig('report', value(RigID), st, value(RatMenu), value(ExpMenu), value(CurrProtocol), value(StatusBar));
-            try remote_rig('health', value(RigID)); catch err2, disp(['runrats health: ', err2.message]); end
             req = remote_rig('next', value(RigID));
             if isempty(req); return; end
             if strcmp(req.action, 'unload') && strcmp(st, 'loading') && strcmpi(value(RatMenu), req.rat)
@@ -1218,6 +1229,28 @@ switch action
             end
             remote_rig('mark', req.id, 'taken', '');
             runrats(obj,'updatelog',['remote_' req.action]);
+            if ~isempty(varargin) && strcmp(varargin{1}, 'inline')
+                % called from dispatcher's session loop (flicker_multibutton): timers do not fire there, so
+                % do it right here, like pressing the button (in practice a Stop)
+                remote_rig('mark', req.id, 'done', 'started on the rig');
+                runrats(obj, 'remote_action', req);
+                return;
+            end
+            act = timer('Tag', 'runrats_remote_action', 'StartDelay', 0.05, 'ExecutionMode', 'singleShot', ...
+                        'TimerFcn', @(~, ~) runrats('remote_action', req), 'StopFcn', @(t, ~) delete(t));
+            start(act);
+            remote_rig('mark', req.id, 'done', 'started on the rig');
+        catch err
+            disp(['runrats remote: ', err.message]);
+        end
+
+
+    case 'remote_action'
+        %% remote_action
+        % A request from the Technicians page, started by 'remote_tick' in its own one-off timer, with the
+        % same steps as the rig's own buttons. Run / the manual test stay inside this call until they end.
+        req = varargin{1};
+        try
             switch req.action
                 case 'load'
                     InLiveLoop.value = 0;
@@ -1230,9 +1263,8 @@ switch action
                 case 'unload'
                     runrats(obj,'cancel_load', req.who);
             end
-            remote_rig('mark', req.id, 'done', 'started on the rig');
         catch err
-            disp(['runrats remote: ', err.message]);
+            disp(['runrats remote ', req.action, ': ', err.message]);
         end
 
 
@@ -1647,6 +1679,17 @@ switch action
         clr = get(get_ghandle(Multi),'BackgroundColor');
         set(get_ghandle(Multi),'BackgroundColor',1 - clr);
 
+        % During a session dispatcher runs its own loop (use_timers 0) and the 5 s remote timer hardly
+        % gets a turn, so the remote check (report 'running', pick up a Stop from the Technicians page)
+        % is done from here instead, at most every 5 s.
+        try
+            if (now - value(RemoteTickAt)) * 86400 >= 5
+                RemoteTickAt.value = now;
+                runrats(obj, 'remote_tick', 'inline');
+            end
+        catch %#ok<CTCH>
+        end
+
 
     case  'end'
         %% end
@@ -1717,7 +1760,7 @@ switch action
             SavingSection(protobj,'savesets','interactive',0);
             % the settings saved just now include the dashboard changes applied at load: mark them saved
             try
-                bdata('update settings_changes set status = "saved", saved_at = now() where ratname = "{S}" and status = "applied"', value(RatMenu));
+                bdata('call settings_changes_saved("{S}")', value(RatMenu));   % bdata allows no UPDATE
             catch %#ok<CTCH>
             end
 
@@ -1769,6 +1812,9 @@ switch action
                 [1,1,0.4],'string','Load Protocol','FontSize',24);
             InLiveLoop.value = 0; % Changed by Arpit as the timer function is preventing 'flush' to run
             runrats(obj,'enable_all');
+
+            % free space and video folders for the lab site, now that this session's video is written
+            rig_health_report(value(RigID));
 
             %We need to turn RunRats back to live mode
             h = value(PanelBack); %#ok<NODEF>
@@ -2291,6 +2337,12 @@ switch action
 end
 
 return;
+
+
+function d = remote_code_dir()
+% the folder bdata expects to be in (its password file is '..\PASSWORD_CONFIG-...' from there)
+d = bSettings('get', 'GENERAL', 'Main_Code_Directory');
+if ~ischar(d) || ~exist(d, 'dir'), d = fileparts(which('newstartup')); end
 
 
 function s = by_who(who)

@@ -6,14 +6,11 @@ function varargout = remote_rig(action, varargin)
 %   req = remote_rig('next', rig)            oldest waiting request (struct) or [] ; expires old ones
 %   remote_rig('mark', id, status, result)   taken | done | failed | expired
 %   [ok, why] = remote_rig('allowed', req, state, current_rat, multi_enabled)
-%   remote_rig('health', rig)                 every 5 min: disk space, videos, Bonsai (rig_health)
 %            actions: load | run | stop | unload (cancel a Load before Run)
 %
 % Every database call is wrapped by the caller; nothing here ever stops runrats.
 
 EXPIRE_S = 600;     % a request the rig has not picked up within 10 minutes is dropped
-HEALTH_S = 300;     % disk / videos / Bonsai are reported every 5 minutes
-persistent health_at
 
 switch action
     case 'report'
@@ -26,18 +23,6 @@ switch action
                'protocol = values(protocol), detail = values(detail), n_trials = values(n_trials), ' ...
                'hit_pct = values(hit_pct), updated_at = now()'], ...
               num(rig), txt(state), txt(rat), txt(exp), txt(prot), txt(detail, 250), num(n), num(hitp));
-
-    case 'health'
-        rig = varargin{1};
-        if ~isempty(health_at) && (now - health_at) * 86400 < HEALTH_S, return; end
-        health_at = now;
-        h = rig_health();
-        bdata(['insert into rig_health (rig, free_gb, disk_gb, bonsai_count, videos_gb, videos_top, updated_at) ' ...
-               'values ({S}, {S}, {S}, {S}, {S}, "{S}", now()) ' ...
-               'on duplicate key update free_gb = values(free_gb), disk_gb = values(disk_gb), ' ...
-               'bonsai_count = values(bonsai_count), videos_gb = values(videos_gb), ' ...
-               'videos_top = values(videos_top), updated_at = now()'], ...
-              num(rig), num(h.free_gb), num(h.disk_gb), num(h.bonsai), num(h.videos_gb), txt(h.videos_top, 250));
 
     case 'next'
         rig = varargin{1};
@@ -57,8 +42,8 @@ switch action
 
     case 'mark'
         [id, status, result] = varargin{:};
-        bdata('update rig_requests set status = "{S}", result = "{S}", handled_at = now() where id = {S}', ...
-              status, txt(result, 250), num(id));
+        % bdata allows no UPDATE (only select / insert / call ...): procedure rig_request_mark
+        bdata('call rig_request_mark({S}, "{S}", "{S}")', num(id), status, txt(result, 250));
 
     case 'allowed'
         [req, state, currat, enabled] = varargin{:};
